@@ -1,0 +1,50 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: check-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  shellcheck:
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck scripts/*.sh
+      - name: site.env has every setting
+        run: |
+          set -euo pipefail
+          . ./site.env
+          : "${NAME:?}" "${SOURCE_REPO:?}" "${SOURCE_SHA:?}" "${SITE_HOST:?}" "${API_HOST:?}" "${SSH_HOST:?}" "${CID_ISSUER:?}"
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "SOURCE_SHA must be a full commit SHA"; exit 1; }
+          [[ "$CID_ISSUER" == https://ru-id.cumuluscloud.app ]] || { echo "Russian accounts must sign in at Cumulus ID Russia"; exit 1; }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: package builds and the control API starts on loopback
+        run: |
+          set -euo pipefail
+          DRY_RUN=1 DRY_RUN_OUT=/tmp/veil.tgz bash scripts/deploy.sh
+          mkdir -p /tmp/v && tar -xzf /tmp/veil.tgz -C /tmp/v
+          echo '[]' > /tmp/nodes.json
+          s() { openssl rand -hex 24; }
+          (cd /tmp/v/app && NODE_ENV=production PORT=7421 DB_PATH=/tmp/veil.db NODES_FILE=/tmp/nodes.json \
+            TOKEN_SECRET=$(s) AGENT_SECRET=$(s) ADMIN_KEY=$(s) CID_ISSUER=https://ru-id.cumuluscloud.app \
+            BILLING_ME_URL= TRUST_PROXY=1 node run.mjs &)
+          for _ in $(seq 1 20); do curl -fsS -o /dev/null http://127.0.0.1:7421/v1/cid && break; sleep 1; done
+          curl -fsS http://127.0.0.1:7421/v1/cid | grep -q '"issuer":"https://ru-id.cumuluscloud.app"'
+          ss -ltn | grep -q '127.0.0.1:7421'
+          ! ss -ltn | grep -qE '(0.0.0.0|\*|\[::\]):7421'
+  live:
+    # Checks the public site and API from GitHub's network (outside Russia). Manual only.
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ vars.CI_RUNNER || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/check.sh
