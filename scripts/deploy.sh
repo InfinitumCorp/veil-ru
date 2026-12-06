@@ -24,11 +24,17 @@ tar -xzf "$TMP/src.tgz" --strip-components=1 -C "$TMP/src"
      node scripts/build.mjs >/dev/null)
 test -f "$TMP/src/dist/site/index.html" || { echo "[$NAME] no dist/site/index.html" >&2; exit 1; }
 cp -r "$TMP/src/dist/site" "$TMP/pkg/site"
-# Control API: core, the shared rules it imports, ads; never the development node list.
-mkdir -p "$TMP/pkg/app/control"
-cp "$TMP/src/control/"{core.js,fraud.js,server.js,ads.json} "$TMP/pkg/app/control/"
+# Control API: core, the shared rules it imports (atrest.js is the inf512-v1 at-rest module),
+# ads; never the development node list.
+mkdir -p "$TMP/pkg/app/control" "$TMP/pkg/app/third_party"
+cp "$TMP/src/control/"{atrest.js,core.js,fraud.js,server.js,ads.json} "$TMP/pkg/app/control/"
+cp -r "$TMP/src/third_party/inf512-v1" "$TMP/pkg/app/third_party/"
+test -f "$TMP/pkg/app/third_party/inf512-v1/dist/index.js" \
+  || { echo "[$NAME] pinned source lacks third_party/inf512-v1/dist; too old for inf512" >&2; exit 1; }
 cp -r "$TMP/src/shared" "$TMP/pkg/app/shared"
 cp server/run.mjs "$TMP/pkg/app/run.mjs"
+# inf512-v1 file sealer for the nightly backups (runs against the vendored reference copied above).
+cp server/inf512-file.mjs "$TMP/pkg/app/inf512-file.mjs"
 printf '{"type":"module","private":true}\n' > "$TMP/pkg/app/package.json"
 tar -czf "$TMP/veil.tgz" -C "$TMP/pkg" site app
 echo "[$NAME] package $(du -h "$TMP/veil.tgz" | cut -f1), $(tar -tzf "$TMP/veil.tgz" | grep -vc '/$') files"

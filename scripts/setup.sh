@@ -52,10 +52,13 @@ ls -1dt /opt/veil/releases/*/ | tail -n +4 | xargs -r sudo rm -rf
 log "release $SOURCE_SHA"
 
 # Control secrets: made here once, root-only, never printed or copied off. systemd reads the file as root.
+# INF512_MASTER_KEY (64 bytes hex) turns on inf512-v1 at-rest encryption: wallets in the control DB
+# (veil-vpn control/atrest.js) and the nightly database backups sealed by veil-nightly.service below.
 if ! sudo test -f "$ETC/secrets"; then
   { echo "TOKEN_SECRET=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=')"
     echo "AGENT_SECRET=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=')"
-    echo "ADMIN_KEY=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=')"; } | sudo tee "$ETC/secrets" >/dev/null
+    echo "ADMIN_KEY=$(openssl rand -base64 33 | tr '+/' '-_' | tr -d '=')"
+    echo "INF512_MASTER_KEY=$(openssl rand -hex 64)"; } | sudo tee "$ETC/secrets" >/dev/null
 fi
 sudo chmod 600 "$ETC/secrets"
 # VPN nodes this control server hands out. Starts empty; each node is added once its agent trusts this
@@ -103,15 +106,17 @@ WantedBy=multi-user.target
 UNIT
 
 # Nightly at 00:10 UTC: close yesterday's reward pool (loopback admin call, key read from the root-only
-# file), then copy the database (sqlite3 .backup is safe while the server runs). 7 copies kept.
+# file), then copy the database and seal it with inf512-v1 (AES-256-GCM envelope, HKDF info binds the
+# UTC date, so a backup can only be opened as its own day). Without INF512_MASTER_KEY set the backup
+# is written exactly as before (plaintext) with one warning. 7 copies kept.
 sudo tee /etc/systemd/system/veil-nightly.service >/dev/null <<'UNIT'
 [Unit]
-Description=VEIL</> VPN (Russia) close the reward pool and back up the database
+Description=VEIL</> VPN (Russia) close the reward pool, back up and inf512-seal the database
 
 [Service]
 Type=oneshot
 ExecStart=-/bin/sh -c '. /etc/veil-control/secrets; curl -fsS -m 60 -X POST -H "authorization: Bearer $ADMIN_KEY" -H "content-type: application/json" -d "{}" http://127.0.0.1:8787/admin/epoch/close >/dev/null'
-ExecStart=/bin/sh -c 'f=/var/backups/veil-control/veil-$(date -u +%%Y%%m%%d).db; sqlite3 /var/lib/veil-control/veil.db ".backup $f" && chmod 600 "$f"; find /var/backups/veil-control -name "veil-*.db" -mtime +7 -delete'
+ExecStart=/bin/sh -c 'f=/var/backups/veil-control/veil-$(date -u +%%Y%%m%%d).db; sqlite3 /var/lib/veil-control/veil.db ".backup $f.raw" && . /etc/veil-control/secrets; if [ -n "${INF512_MASTER_KEY:-}" ]; then /usr/local/bin/node /opt/veil/current/app/inf512-file.mjs seal "$f.raw" "$f" veil-ru db-backup "$(date -u +%%Y%%m%%d)" && rm -f "$f.raw" || mv "$f.raw" "$f"; else mv "$f.raw" "$f"; fi; chmod 600 "$f"; find /var/backups/veil-control -name "veil-*" -mtime +7 -delete'
 UNIT
 sudo tee /etc/systemd/system/veil-nightly.timer >/dev/null <<'UNIT'
 [Unit]
